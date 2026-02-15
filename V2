@@ -1,0 +1,226 @@
+if _G.SilentAim then
+    _G.SilentAim:Cleanup()
+end
+
+local camera = workspace.CurrentCamera
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local target = {
+    enabled = true,
+    position = Vector3.new(0, 0, 0),
+    part = nil,
+    aimPoint = nil,
+    fovRadius = 100,
+    maxDistance = 1000,
+    multipoint = true,
+    multipointScale = 0.45,
+    hitboxPriority = {
+        "Head","HumanoidRootPart","UpperTorso","LowerTorso",
+        "RightUpperArm","RightLowerArm","RightHand",
+        "LeftUpperArm","LeftLowerArm","LeftHand",
+        "RightUpperLeg","RightLowerLeg","RightFoot",
+        "LeftUpperLeg","LeftLowerLeg","LeftFoot",
+        "Torso","Left Arm","Right Arm","Left Leg","Right Leg",
+    },
+    wallCheckEnabled = true
+}
+
+local drawings = {
+    fovOutline = Drawing.new("Circle"),
+    fovCircle = Drawing.new("Circle"),
+    tracerOutline = Drawing.new("Line"),
+    tracer = Drawing.new("Line")
+}
+
+drawings.fovOutline.Thickness = 2
+drawings.fovOutline.NumSides = 64
+drawings.fovOutline.Radius = target.fovRadius
+drawings.fovOutline.Color = Color3.fromRGB(0, 0, 0)
+drawings.fovOutline.Filled = false
+drawings.fovOutline.Transparency = 1
+drawings.fovOutline.Visible = target.enabled
+
+drawings.fovCircle.Thickness = 1
+drawings.fovCircle.NumSides = 64
+drawings.fovCircle.Radius = target.fovRadius
+drawings.fovCircle.Color = Color3.fromRGB(255, 255, 255)
+drawings.fovCircle.Filled = false
+drawings.fovCircle.Transparency = 1
+drawings.fovCircle.Visible = target.enabled
+
+drawings.tracerOutline.Thickness = 2
+drawings.tracerOutline.Color = Color3.fromRGB(0, 0, 0)
+drawings.tracerOutline.Transparency = 1
+drawings.tracerOutline.Visible = false
+
+drawings.tracer.Thickness = 1
+drawings.tracer.Color = Color3.fromRGB(255, 255, 255)
+drawings.tracer.Transparency = 1
+drawings.tracer.Visible = false
+
+local function canSeeTarget(part, point)
+    local origin = camera.CFrame.Position
+    local direction = (point - origin)
+    local params = RaycastParams.new()
+    params.FilterDescendantsInstances = {Players.LocalPlayer.Character}
+    params.FilterType = Enum.RaycastFilterType.Blacklist
+    local result = workspace:Raycast(origin, direction, params)
+    if result then
+        return result.Instance:IsDescendantOf(part.Parent)
+    end
+    return false
+end
+
+local function getMultipoints(part)
+    if not target.multipoint then
+        return {part.Position}
+    end
+
+    local cf = part.CFrame
+    local size = part.Size * target.multipointScale
+
+    return {
+        part.Position,
+        cf * Vector3.new( size.X, 0, 0),
+        cf * Vector3.new(-size.X, 0, 0),
+        cf * Vector3.new(0,  size.Y, 0),
+        cf * Vector3.new(0, -size.Y, 0),
+        cf * Vector3.new(0, 0,  size.Z),
+        cf * Vector3.new(0, 0, -size.Z),
+    }
+end
+
+local function getClosestPointToMouse(part)
+    local mousePos = UserInputService:GetMouseLocation()
+    local bestPoint = nil
+    local bestDist = math.huge
+
+    for _, point in ipairs(getMultipoints(part)) do
+        local screenPos, onScreen = camera:WorldToViewportPoint(point)
+        if onScreen then
+            local dist = (Vector2.new(mousePos.X, mousePos.Y) - Vector2.new(screenPos.X, screenPos.Y)).Magnitude
+            if dist < bestDist and dist <= target.fovRadius then
+                if not target.wallCheckEnabled or canSeeTarget(part, point) then
+                    bestDist = dist
+                    bestPoint = point
+                end
+            end
+        end
+    end
+
+    return bestPoint, bestDist
+end
+
+local function findClosestTarget()
+    local closestPart = nil
+    local closestPoint = nil
+    local closestDistance = math.huge
+    local localPlayer = Players.LocalPlayer
+
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= localPlayer and player.Character then
+            for _, partName in ipairs(target.hitboxPriority) do
+                local part = player.Character:FindFirstChild(partName)
+                if part and part:IsA("BasePart") then
+                    local point, dist = getClosestPointToMouse(part)
+                    if point and dist < closestDistance then
+                        closestDistance = dist
+                        closestPart = part
+                        closestPoint = point
+                    end
+                end
+            end
+        end
+    end
+
+    target.part = closestPart
+    target.aimPoint = closestPoint
+end
+
+local function getDirection(origin, position)
+    return (position - origin).Unit * 1000
+end
+
+local oldNamecall
+local namecallHooked = false
+
+if not namecallHooked then
+    oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(...)
+        local Method = getnamecallmethod()
+        local Arguments = {...}
+        local self = Arguments[1]
+
+        if target.enabled and self == workspace and not checkcaller() and target.part and target.aimPoint then
+            if Method == "Raycast" and #Arguments >= 3 then
+                local origin = Arguments[2]
+                Arguments[3] = getDirection(origin, target.aimPoint)
+                return oldNamecall(unpack(Arguments))
+            end
+        end
+
+        return oldNamecall(...)
+    end))
+    namecallHooked = true
+end
+
+local connections = {}
+
+table.insert(connections, RunService.RenderStepped:Connect(function()
+    local mousePos = UserInputService:GetMouseLocation()
+    local pos2D = Vector2.new(mousePos.X, mousePos.Y)
+
+    drawings.fovCircle.Position = pos2D
+    drawings.fovOutline.Position = pos2D
+    drawings.fovCircle.Visible = target.enabled
+    drawings.fovOutline.Visible = target.enabled
+
+    findClosestTarget()
+
+    if target.part and target.enabled then
+        local screenPos, onScreen = camera:WorldToViewportPoint(target.aimPoint)
+        if onScreen then
+            local toPos = Vector2.new(screenPos.X, screenPos.Y)
+
+            drawings.tracer.From = pos2D
+            drawings.tracer.To = toPos
+            drawings.tracer.Visible = true
+
+            drawings.tracerOutline.From = pos2D
+            drawings.tracerOutline.To = toPos
+            drawings.tracerOutline.Visible = true
+            return
+        end
+    end
+
+    drawings.tracer.Visible = false
+    drawings.tracerOutline.Visible = false
+end))
+
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.End then
+        target.enabled = not target.enabled
+        drawings.fovCircle.Visible = target.enabled
+        drawings.fovOutline.Visible = target.enabled
+        if not target.enabled then
+            drawings.tracer.Visible = false
+            drawings.tracerOutline.Visible = false
+        end
+    end
+end))
+
+_G.SilentAim = {
+    Cleanup = function()
+        for _, connection in ipairs(connections) do
+            connection:Disconnect()
+        end
+        
+        for _, drawing in pairs(drawings) do
+            drawing:Remove()
+        end
+        
+        table.clear(connections)
+        _G.SilentAim = nil
+    end
+}
